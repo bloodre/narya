@@ -1581,7 +1581,7 @@ and readback_codatafield : type mode a b cm cn ca cet iu ii iout.
                 {
                   map =
                     (fun _ [ nf ] ->
-                      Ctx.Binding.make None
+                      Ctx.Binding.make ~dirt:Recursion.clean None
                         {
                           tm = act_value nf.tm (id_deg D.zero) unit;
                           ty = lazy (act_value (Lazy.force nf.ty) (id_deg D.zero) unit);

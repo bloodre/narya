@@ -1731,7 +1731,8 @@ let execute ~(action_taken : unit -> unit) ~(get_file : string -> Scope.trie)
   | Solve data ->
       let (Found_hole { instant; _ } as found) = Global.find_hole data.number in
       Global.rewind_command ~holes_allowed:(Ok ()) instant @@ fun () ->
-      let (Global.Found_hole { meta; instant = _; termctx; ty; status; vars; beingdefined; _ }) =
+      let (Global.Found_hole
+             { meta; instant = _; termctx; ty; status; vars; beingdefined; dirts; _ }) =
         found in
       let (Wrap tm) = data.tm in
       let ptm = process vars tm in
@@ -1740,6 +1741,7 @@ let execute ~(action_taken : unit -> unit) ~(get_file : string -> Scope.trie)
       let offset = min (end_offset data.coloneqloc + 1) (begin_offset tmloc) in
       (* Now we typecheck the supplied term, in an occurrence-analysis scope with the set of constants that were being defined when the hole was created, and record the resulting recursion verdict on the metavariable so that it can be chased by the window checks of datatypes whose constructor types contained this hole. *)
       let ctx = Norm.eval_ctx termctx in
+      Ctx.set_dirts ctx dirts;
       let ety = Norm.eval_term (Ctx.env ctx) ty in
       (* The metavariables created, such as by let-bindings, have the same owner as the hole. *)
       let ctm, recursion =

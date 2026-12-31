@@ -25,8 +25,9 @@ module Ordered = struct
       (mode, ax, bb, modality, dom, n) readback_entry ->
       (* But we are building the degenerating environment as we go, so we don't have the extended version of that yet. *)
       (mode, l, b) env ->
+      (n, dom Binding.t) CubeOf.t ->
       (kn, dom Binding.t) CubeOf.t * (kn, (dom, kinetic) lazy_eval) CubeOf.t =
-   fun i k l k_n filter vars (Readback_entry (plus, _, readbacks)) env ->
+   fun i k l k_n filter vars (Readback_entry (plus, _, readbacks)) env oldbindings ->
     let kn = D.plus_out k k_n in
     let modality = Modality.filter_modality filter in
     let j = ref 0 in
@@ -89,7 +90,7 @@ module Ordered = struct
                   j := !j + 1;
                   let v = { tm; ty = Lazy.from_val ty } in
                   Hashtbl.add xstbl (SFace_of fab) v;
-                  Binding.make level v);
+                  Binding.make ~dirt:(Binding.dirt (CubeOf.find oldbindings fb)) level v);
         } in
     (* The values are lazy, so that those of missing faces are never forced. *)
     (newxs, env_entry newxs)
@@ -117,7 +118,8 @@ module Ordered = struct
         let k = Modality.filtered l filter_k_l in
         let (Plus k_mn) = D.plus mn in
         let bindings, newval =
-          degenerate_binding (length newctx') k l k_mn filter_k_l entry.vars readbacks env in
+          degenerate_binding (length newctx') k l k_mn filter_k_l entry.vars readbacks env
+            entry.bindings in
         let vis : _ Ctx_entry.visibility =
           match entry.vis with
           | Vis { hasfields = Has_fields; _ } ->

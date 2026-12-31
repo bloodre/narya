@@ -39,7 +39,7 @@ let dom_vars : type dom modality mode m a b.
             j := !j + 1;
             let v = { tm = var modality level ty; ty = Lazy.from_val ty } in
             Hashtbl.add argtbl (SFace_of fa) v;
-            [ v.tm; Ctx.Binding.make (Some level) v ]);
+            [ v.tm; Ctx.Binding.make ~dirt:Recursion.clean (Some level) v ]);
       }
       [ doms ] (Cons (Cons Nil)) in
   (args, nfs)
@@ -105,13 +105,14 @@ type ('dom, 'window, 'mode, 'n, 'ac, 'e) ext_pi =
 
 (* The extension of the context by the pattern variables of one argument: either a single cube variable, or one variable for each face of its boundary.  We also return the names, to be recorded in the branch's annotation so that it can be displayed as the user wrote it. *)
 let rec ext_pi : type dom window mode a b c ac e n.
+    dirt:Recursion.dirt ->
     (mode, a, e) Ctx.t ->
     (dom, window, mode) Modality.t ->
     (dom, n, b) env ->
     (a, c, ac) Raw.Patternvars.t ->
     (dom, kinetic) value ->
     (dom, window, mode, n, ac, e) ext_pi =
- fun ctx window env xs ft ->
+ fun ~dirt ctx window env xs ft ->
   match xs with
   (* The residual output type: the datatype applied to its parameters and this branch's indices.  It is uninstantiated (a "vertex" of the higher-dimensional type), which is exactly what indices_of_out expects. *)
   | [] ->
@@ -134,6 +135,8 @@ let rec ext_pi : type dom window mode a b c ac e n.
       let modality = Modality.comp_out window comp_window in
       (* The pi's domain cube is already evaluated; we introduce the variables for it directly, and obtain the codomain by applying the pi's top binder to them. *)
       let newvars, newnfs = dom_vars ctx modality doms in
+      (* Each new variable stands for a part of the discriminee, so the occurrences in the latter may hide in it (see Recursion). *)
+      CubeOf.miter { it = (fun _ [ b ] -> Ctx.Binding.set_dirt b dirt) } [ newnfs ];
       (* If a single variable is anonymous, whether it is a cube variable or the only face of an explicit boundary, we fall back on the name of the constructor's argument. *)
       let x : (a, a1) Raw.Patternvars.arg =
         match x with
@@ -153,7 +156,7 @@ let rec ext_pi : type dom window mode a b c ac e n.
       let (BindFam b) = BindCube.find_top cods in
       let output = apply_binder_term b filter newvars in
       let (Ext_pi { ctx; values = vars; normals = nfs; annotate; comp; out }) =
-        ext_pi newctx window
+        ext_pi ~dirt newctx window
           (Ext { env; plus = D.plus_zero k; values = `Ok newvars; filter })
           xs output in
       Ext_pi

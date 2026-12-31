@@ -232,7 +232,8 @@ module Ordered = struct
           map =
             (fun _ [ b ] ->
               (* A missing face stays missing, having no value and depending on nothing. *)
-              if Binding.is_missing b then [ b; b ] else [ Binding.delay b; Binding.unknown () ]);
+              if Binding.is_missing b then [ b; b ]
+              else [ Binding.delay b; Binding.unknown ~dirt:(Binding.dirt b) ]);
         }
         [ in_entry ] (Cons (Cons Nil)) in
     (* Now we temporarily add both of those entries to the given contexts.  Since we are not using these contexts for typechecking, they might as well be invisible. *)

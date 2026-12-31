@@ -552,3 +552,70 @@ The "about" command displays window modalities
   X u ↦ match u [ ▱. y ↦ match (y :▱| _) [ ○. x ↦ ▱○. x ] ]
     : (X :▱○| AType) (u : ▱ (○ X)) → ▱○ X
   
+
+An occurrence hidden in the value of a variable is not forgotten when the context is rebuilt by a match
+
+  $ cat >rebuilt.ny <<'EOF'
+  > option modal ≔ spatial
+  > def B : Type ≔ data [ t. | f. ]
+  > def D (b : B) : Type ≔ let Z : Type ≔ (D b → D b) in match b [ t. ↦ data [ d. (_ : Z) ] | f. ↦ data [ ] ]
+  > def g (x :♭| D t.) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]
+  > EOF
+
+  $ narya rebuilt.ny
+   ￫ error[E1715]
+   ￭ $TESTCASE_ROOT/rebuilt.ny
+   4 | def g (x :♭| D t.) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]
+     ^ window modality ♭ has transparency 'nonrecursive', but a datatype with indirectly recursive constructors requires at least 'any'
+  
+  [1]
+
+nor when it is hidden in a pattern variable
+
+  $ cat >patvar.ny <<'EOF'
+  > option modal ≔ spatial
+  > def B : Type ≔ data [ t. | f. ]
+  > def Box (A : Type) : Type ≔ data [ box. (_ : A) ]
+  > def D : Type ≔ match (box. (D → D) : Box Type) [ box. a ↦ data [ d. (_ : a) ] ]
+  > def g (x :♭| D) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]
+  > EOF
+
+  $ narya patvar.ny
+   ￫ error[E1715]
+   ￭ $TESTCASE_ROOT/patvar.ny
+   5 | def g (x :♭| D) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]
+     ^ window modality ♭ has transparency 'nonrecursive', but a datatype with indirectly recursive constructors requires at least 'any'
+  
+  [1]
+
+nor when the datatype is given by solving a hole
+
+  $ narya -fake-interact 'option modal ≔ spatial def B : Type ≔ data [ t. | f. ] def D : Type ≔ let Z : Type ≔ (D → D) in ? solve 0 ≔ data [ d. (_ : Z) ] def g (x :♭| D) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]'
+   ￫ info[I0100]
+   ￮ options set: modal ≔ spatial
+  
+   ￫ info[I0000]
+   ￮ constant B defined
+  
+   ￫ info[I0000]
+   ￮ constant D defined, containing 1 hole
+  
+   ￫ info[I3003]
+   ￮ hole ?0:
+     
+     Z ≔ D → D : Type
+     ----------------------------------------------------------------------
+     Type
+  
+   ￫ info[I0005]
+   ￮ hole solved
+  
+   ￫ error[E1715]
+   ￭ command line fake-interact
+   1 | option modal ≔ spatial def B : Type ≔ data [ t. | f. ] def D : Type ≔ let Z : Type ≔ (D → D) in ? solve 0 ≔ data [ d. (_ : Z) ] def g (x :♭| D) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]
+     ^ window modality ♭ has transparency 'nonrecursive', but a datatype with indirectly recursive constructors requires at least 'any'
+  
+
+But a harmless one is still accepted
+
+  $ narya -e 'option modal ≔ spatial def B : Type ≔ data [ t. | f. ] def D (b : B) : Type ≔ let Z : Type ≔ (B → B) in match b [ t. ↦ data [ d. (_ : Z) ] | f. ↦ data [ ] ] def g (x :♭| D t.) : B ≔ match (x :♭| _) [ d. _ ↦ t. ]'
