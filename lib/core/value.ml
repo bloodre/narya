@@ -60,13 +60,13 @@ module rec Value : sig
   module Binding : sig
     type 'mode t
 
-    val make : ?dirt:Recursion.dirt -> level option -> 'mode Value.normal -> 'mode t
+    val make : dirt:Recursion.dirt -> level option -> 'mode Value.normal -> 'mode t
     val level : 'mode t -> level option
     val value : 'mode t -> 'mode Value.normal
     val value_opt : 'mode t -> 'mode Value.normal option
     val dirt : 'mode t -> Recursion.dirt
     val set_dirt : 'mode t -> Recursion.dirt -> unit
-    val unknown : unit -> 'mode t
+    val unknown : dirt:Recursion.dirt -> 'mode t
     val specify : 'mode t -> level option -> 'mode Value.normal -> unit
     val delay : 'mode t -> 'mode t
     val force : 'mode t -> unit
@@ -339,7 +339,7 @@ end = struct
 
   (* The binding of each variable in a context is a "level option * normal".  But instead of exposing this literally as a product type, we use an abstract type with a constructor "Binding.make" and accessors "Binding.level" and "Binding.value".  The reason is that in the "bind_some" machinery, we work with contexts where the binding of a variable is "known but not yet available" or "not yet computed".  So the internal implementation of Binding is actually a reference cell that usually stores a "Known" "level option * normal", but sometimes is Unknown or other times a Delayed "level option * normal".
 
-     A binding also carries a mutable "dirt" verdict recording whether its value contains occurrences of constants currently being defined (see Recursion).  This applies only to let-bound variables, whose values were typechecked, and to the free variables in the body of a let-only, which inherit the verdicts of their bound terms; other free variables are always clean.  It is mutable, separately from the state reference, so that letrec can pre-mark its bindings as recursive while checking their bodies and update them to the real verdict afterwards.  (Note that bind_some's "specify" installs computed values without computing their dirt; free pattern variables are clean in practice, but this could be revisited along with strict positivity.) *)
+     A binding also carries a mutable "dirt" verdict recording whether its value contains occurrences of constants currently being defined (see Recursion).  This applies only to let-bound variables, whose values were typechecked, to the free variables in the body of a let-only, which inherit the verdicts of their bound terms, and to the pattern variables of a match, which inherit that of the discriminee; other free variables are clean.  It is mutable, separately from the state reference, so that letrec can pre-mark its bindings as recursive while checking their bodies and update them to the real verdict afterwards.  A variable whose dirt is lost silently counts as clean, so anything that creates or rebuilds a binding is required to say what its dirt is. *)
   module Binding = struct
     (* A binding is usually known, either free (with a level) or let-bound (without one).  It can also be temporarily unknown or delayed (see Bindsome and Readback.readback_entry).  Finally, it can be missing: a face of a cube of variables that doesn't exist, such as a face of the invisible cube of new variables that a split binds for the boundary of its discriminee (see Check.split_boundary_ctx) that has nothing to rebind.  A missing binding is neither free nor let-bound: it has no level, value, or dependencies, and accessing its value reports the given error. *)
     type 'mode state =
@@ -350,7 +350,7 @@ end = struct
 
     type 'mode t = { state : 'mode state ref; mutable dirt : Recursion.dirt }
 
-    let make ?(dirt = `Nonrecursive) i x = { state = ref (Known (i, x)); dirt }
+    let make ~dirt i x = { state = ref (Known (i, x)); dirt }
 
     let level b =
       match !(b.state) with
@@ -370,9 +370,9 @@ end = struct
 
     let dirt b = b.dirt
     let set_dirt b d = b.dirt <- d
-    let unknown () = { state = ref Unknown; dirt = `Nonrecursive }
+    let unknown ~dirt = { state = ref Unknown; dirt }
     let specify b i x = b.state := Known (i, x)
-    let missing e = { state = ref (Missing e); dirt = `Nonrecursive }
+    let missing e = { state = ref (Missing e); dirt = Recursion.clean }
 
     let missing_code b =
       match !(b.state) with

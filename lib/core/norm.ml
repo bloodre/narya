@@ -2118,7 +2118,7 @@ let eval_bindings : type dom modality mode a b bb n bm.
           (fun _ [ (b : (dom, bm) binding) ] ->
             match b with
             | Missing e -> Ctx.Binding.missing e
-            | Known _ -> Ctx.Binding.unknown ());
+            | Known _ -> Ctx.Binding.unknown ~dirt:Recursion.clean);
       }
       [ cbs ] in
   let tempctx =

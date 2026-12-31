@@ -79,6 +79,9 @@ let run : type a. ?beingdefined:unit Constant.Map.t -> (unit -> a) -> a =
 
 let beingdefined () = BeingDefined.read ()
 
+(* The dirt of a term containing no occurrences. *)
+let clean : dirt = `Nonrecursive
+
 (* Record dirt into the innermost active scope, if any. *)
 let record : dirt -> unit =
  fun v ->

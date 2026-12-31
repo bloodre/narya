@@ -31,6 +31,7 @@ type find_hole =
       ri : No.interval;
       stops : Raw.hole_stops;
       beingdefined : unit Constant.Map.t;
+      dirts : Recursion.dirt Queue.t;
     }
       -> find_hole
 
@@ -99,6 +100,7 @@ val add_hole :
   Asai.Range.t ->
   vars:(string option, 'a) Bwv.t ->
   termctx:('mode, 'a, 'b) termctx ->
+  dirts:Recursion.dirt Queue.t ->
   ty:('mode, 'b, kinetic) term ->
   status:('mode, 'b, 's) Status.status ->
   li:No.interval ->

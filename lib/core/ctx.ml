@@ -272,7 +272,7 @@ module Ordered = struct
     | Lookup : {
         result : [ `Var of level option * ('k, 'n) sface | `Field of 'field ];
         value : 'dom normal;
-        (* Whether the value of this (let-bound) variable contains occurrences of currently-being-defined constants (see Recursion); free variables are always clean. *)
+        (* Whether what is bound to this variable contains occurrences of currently-being-defined constants (see Recursion and Value.Binding). *)
         dirt : Recursion.dirt;
         insert : ('a, 'modality, 'n, 'an) insert;
         modality : ('dom, 'modality, 'cod) Modality.t;
@@ -607,19 +607,22 @@ module Ordered = struct
       (mode, a N.suc, (b, (modality, D.zero) dim_entry) snoc) t * dom Binding.t =
    fun ctx modality x ty ->
     let n = length ctx in
-    let b = Binding.make (Some (n, 0)) { tm = var modality (n, 0) ty; ty = Lazy.from_val ty } in
+    let b =
+      Binding.make ~dirt:Recursion.clean
+        (Some (n, 0))
+        { tm = var modality (n, 0) ty; ty = Lazy.from_val ty } in
     (cube_vis ctx modality x (CubeOf.singleton b), b)
 
-  (* Extend a context by one new variable with an assigned value.  The optional ?dirt records whether that value contains occurrences of currently-being-defined constants. *)
+  (* Extend a context by one new variable with an assigned value.  The argument ~dirt records whether that value contains occurrences of currently-being-defined constants. *)
   let ext_let : type dom modality mode a b.
-      ?dirt:Recursion.dirt ->
+      dirt:Recursion.dirt ->
       (mode, a, b) t ->
       (dom, modality, mode) Modality.t ->
       string option ->
       dom normal ->
       (mode, a N.suc, (b, (modality, D.zero) dim_entry) snoc) t * dom Binding.t =
-   fun ?dirt ctx modality x v ->
-    let b = Binding.make ?dirt None v in
+   fun ~dirt ctx modality x v ->
+    let b = Binding.make ~dirt None v in
     (cube_vis ctx modality x (CubeOf.singleton b), b)
 
   (* Remove the last entry in a context.  Only works if that last entry is a fully-cube variable with no fields.  We also return the dimension and modality of that entry. *)
@@ -719,7 +722,7 @@ module Ordered = struct
           map =
             (fun _ [ b ] ->
               match Binding.level b with
-              | Some x when forget x -> Binding.unknown ()
+              | Some x when forget x -> Binding.unknown ~dirt:(Binding.dirt b)
               | _ -> b);
         }
         [ bindings ] in
@@ -729,6 +732,18 @@ module Ordered = struct
     | Weaken (ctx, code) -> Weaken (forget_levels ctx forget, code)
     | Snoc (ctx, e, af) ->
         Snoc (forget_levels ctx forget, { e with bindings = forget_bindings e.bindings }, af)
+
+  (* Act on all the bindings in a context, in some fixed order. *)
+  type binding_iterator = { it : 'mode. 'mode Binding.t -> unit }
+
+  let rec iter_bindings : type mode a b. binding_iterator -> (mode, a, b) t -> unit =
+   fun f -> function
+    | Emp _ -> ()
+    | Lock (ctx, _) -> iter_bindings f ctx
+    | Weaken (ctx, _) -> iter_bindings f ctx
+    | Snoc (ctx, e, _) ->
+        CubeOf.miter { it = (fun _ [ b ] -> f.it b) } [ e.bindings ];
+        iter_bindings f ctx
 
   (* Weaken the raw length by any specified amount. *)
   let rec weaken : type mode a x ax b.
@@ -952,8 +967,8 @@ let ext (Permute { perm; level; ctx }) modality xs ty =
   let ctx, _ = Ordered.ext ctx modality xs ty in
   Permute { perm = Insert (perm, Top); level = level + 1; ctx }
 
-let ext_let ?dirt (Permute { perm; level; ctx }) modality xs tm =
-  let ctx, _ = Ordered.ext_let ?dirt ctx modality xs tm in
+let ext_let ~dirt (Permute { perm; level; ctx }) modality xs tm =
+  let ctx, _ = Ordered.ext_let ~dirt ctx modality xs tm in
   Permute { perm = Insert (perm, Top); level = level + 1; ctx }
 
 (* Permute the raw indices of a context, before looking them up in it. *)
@@ -964,8 +979,8 @@ let rename (Permute { perm; level; ctx }) xs =
   Permute { perm; level; ctx = Ordered.rename ctx (Bwv.permute xs perm) }
 
 (* Extend a context by an alias: a raw variable whose name refers directly to a given value, without extending the checked context.  Unlike with ext_let, the value is not wrapped as a let-bound variable, since there is no variable for it to be read back as. *)
-let ext_alias ?dirt (Permute { perm; level; ctx }) modality x v =
-  let b = Binding.make ?dirt None v in
+let ext_alias ~dirt (Permute { perm; level; ctx }) modality x v =
+  let b = Binding.make ~dirt None v in
   let ctx =
     Ordered.alias ctx modality D.zero (D.plus_zero D.zero)
       (NICubeOf.singleton (binder_name_of_option x))
@@ -975,7 +990,7 @@ let ext_alias ?dirt (Permute { perm; level; ctx }) modality x v =
 (* Extend a context by a let-bound variable whose value failed to typecheck, so that it is bound to a failed value, of a failed type since we don't know its type.  Anything that needs to inspect it then fails silently. *)
 let ext_failed_let ctx modality xs =
   let ty = failed_type (Modality.src modality) in
-  ext_let ctx modality xs
+  ext_let ~dirt:Recursion.clean ctx modality xs
     { tm = failed (Modality.src modality) (Lazy.from_val ty); ty = Lazy.from_val ty }
 
 (* Remove the last cube entry in a context.  This only works if it is a pure cube variable with no fields and the context has not been permuted after its addition.  We also return the dimension and modality of that entry. *)
@@ -1002,6 +1017,18 @@ let lam (Permute { ctx; _ }) tm = Ordered.lam ctx tm
 let forget_levels (Permute { perm; ctx; level; _ }) forget =
   let ctx = Ordered.forget_levels ctx forget in
   Permute { perm; level; ctx }
+
+(* The dirt of all the variables in a context, and a way to put it back on another copy of the same context.  This is needed for the context of a hole, which is stored as a term, without the dirt. *)
+let dirts : type mode a b. (mode, a, b) t -> Recursion.dirt Queue.t =
+ fun (Permute { ctx; _ }) ->
+  let ds = Queue.create () in
+  Ordered.iter_bindings { it = (fun b -> Queue.add (Binding.dirt b) ds) } ctx;
+  ds
+
+let set_dirts : type mode a b. (mode, a, b) t -> Recursion.dirt Queue.t -> unit =
+ fun (Permute { ctx; _ }) ds ->
+  let ds = Queue.copy ds in
+  Ordered.iter_bindings { it = (fun b -> Binding.set_dirt b (Queue.pop ds)) } ctx
 
 (* Augment an ordered context by the identity permutation *)
 let of_ordered ?level ctx =
