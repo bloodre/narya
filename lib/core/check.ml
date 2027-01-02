@@ -472,6 +472,7 @@ type (_, _, _, _) prepared_split =
       env : ('dom, 'm, 'ca) env;
       sfields : ('dom, 'ca, 'n) split_field list;
       motive_dom : ('dom, 'bw, kinetic) term Lazy.t;
+      dirt : Recursion.dirt;
       xs : ('a, 'c, 'ac) Raw.Patternvars.t;
       perm : ('ac, 'ac) N.permute;
       field_names : string option list;
@@ -747,27 +748,32 @@ let head_entity : type mode. (mode, kinetic) value -> Recursion.entity option = 
   | Neu { head = Live (Meta { meta; _ }); _ } -> Some (Recursion.meta meta)
   | _ -> None
 
-(* The node of the datatype that a type is an instance of, if any, found by unfolding its glued value. *)
-let rec node_of_value : type mode. (mode, kinetic) value -> Recursion.node option = function
-  | Neu { head = Live _; value; _ } -> (
+(* The node of the datatype that an instance of a given entity unfolds to, if it is a node of that entity itself.  If the instance unfolds to an instance of something else, as "F" does if F is defined to be "Box D", then that something and its arguments are edges out of the entity, so we must go through the entity to see them. *)
+let node_of_value : type mode. Recursion.entity -> (mode, kinetic) value -> Recursion.node option =
+ fun e v ->
+  match (v, head_entity v) with
+  | Neu { value; _ }, Some h when Recursion.Entity.equal h e -> (
       match force_eval value with
       | Val (Canonical { canonical = Data { node; _ }; _ }) -> Some node
-      | Realize v -> node_of_value v
       | _ -> None)
   | _ -> None
 
 (* A way to resolve an occurrence (see Recursion): evaluate the term in which it occurs, in the environment where it occurs, and find the node it is an instance of.  This happens once everything in the current command has been defined, so evaluation must be done afresh, rather than using a value computed during typechecking whose glued value might have been forced too early.  If evaluation fails, the occurrence remains unresolved. *)
 let node_resolver : type mode b.
-    (mode, D.zero, b) env -> (mode, b, kinetic) term -> unit -> Recursion.node option =
- fun env tm () ->
-  Reporter.try_with ~fatal:(fun _ -> None) @@ fun () -> node_of_value (eval_term env tm)
+    Recursion.entity ->
+    (mode, D.zero, b) env ->
+    (mode, b, kinetic) term ->
+    unit ->
+    Recursion.node option =
+ fun e env tm () ->
+  Reporter.try_with ~fatal:(fun _ -> None) @@ fun () -> node_of_value e (eval_term env tm)
 
 let meta_occurrence : type mode b x s.
     (mode, D.zero, b) env -> (mode, x, b, s) Meta.t -> Recursion.occurrence =
  fun env meta ->
   {
     entity = Recursion.meta meta;
-    resolve = Some (node_resolver env (Meta (meta, Kinetic)));
+    resolve = Some (node_resolver (Recursion.meta meta) env (Meta (meta, Kinetic)));
     headless = true;
   }
 
@@ -1376,8 +1382,8 @@ and check_inner : type mode a b s.
       ->
         let (Wrap window) = get_window (Ctx.mode ctx) window in
         let (Locked (plus_lock, lctx)) = Ctx.lock ctx window in
-        let stm, sty = synth Kinetic lctx tm in
-        check_nondep_match status ctx stm sty window plus_lock branches i highers ty tm.loc
+        let (stm, sty), dirt = synth_discriminee lctx tm in
+        check_nondep_match ~dirt status ctx stm sty window plus_lock branches i highers ty tm.loc
     (* We don't need to deal with `Explicit matches here, since they can always synthesize a type and hence be caught by the catch-all for checking synthesizing terms, below. *)
     (* Checking [] at a pi-type interprets it as a pattern-matching lambda over some empty datatype. *)
     | Empty_co_match, _ -> (
@@ -1470,7 +1476,7 @@ and check_inner : type mode a b s.
         (* Like the context of any metavariable, a hole's context and type are read back for internal use rather than display, since they are also used to check its eventual solution.  The printer for holes re-evaluates them and reads them back again for display. *)
         let ty = readback_val ctx ty in
         let termctx = readback_ctx ctx in
-        Global.add_hole meta pos ~vars ~termctx ~ty ~status ~li ~ri ~stops;
+        Global.add_hole meta pos ~vars ~termctx ~dirts:(Ctx.dirts ctx) ~ty ~status ~li ~ri ~stops;
         (* The hole might be solved later with a term containing occurrences of entities currently being defined, so we record it as an entity in the occurrence graph (see Recursion): a leaf of the current case tree, or an occurrence like any other. *)
         Recursion.record_hole
           ~leaf:
@@ -2492,8 +2498,8 @@ and check_implicit_match : type mode a b.
   let fallback () =
     let (Wrap window) = get_window (Ctx.mode ctx) window_name in
     let (Locked (plus, wctx)) = Ctx.lock ctx window in
-    let stm, varty = synth Kinetic wctx tm in
-    check_nondep_match status ctx stm varty window plus brs None highers motive tm.loc in
+    let (stm, varty), dirt = synth_discriminee wctx tm in
+    check_nondep_match ~dirt status ctx stm varty window plus brs None highers motive tm.loc in
   (* We look up the discriminee to check whether it is an unlocked free variable and get its De Bruijn level, its type, and its checked-index. *)
   match tm with
   | { value = Var ix; loc } -> (
@@ -2504,7 +2510,7 @@ and check_implicit_match : type mode a b.
         fallback () in
       let var_match :
           (mode, b, level * D.zero Field.t) Ctx.Ordered.lookup -> (mode, b, potential) term =
-       fun (Lookup { result; value = { tm = _; ty = varty }; dirt = _; modality; insert; plus }) ->
+       fun (Lookup { result; value = { tm = _; ty = varty }; dirt; modality; insert; plus }) ->
         let (Plus_with_locks (comp, locks)) = plus in
         let lock = Locks.cod locks in
         (* For a variable match, the variable cannot be locked. *)
@@ -2531,7 +2537,7 @@ and check_implicit_match : type mode a b.
                       Annotate.ctx status ctx (locate_opt loc (Synth (Var ix)));
                       Annotate.ty lctx (Lazy.force varty);
                       Annotate.tm lctx (Term.Var index));
-                  check_var_match status ctx level index (Lazy.force varty) modality plus brs
+                  check_var_match ~dirt status ctx level index (Lazy.force varty) modality plus brs
                     refutables highers motive loc) in
       match Ctx.lookup ctx ix with
       (* An alias isn't a variable, so it can only be matched against if its value is one. *)
@@ -2553,7 +2559,18 @@ and check_implicit_match : type mode a b.
   | _ -> fallback ()
 
 (* This subroutine iterates through the branches of a non-refining match, checking them all in an appropriate context against the same motive.  Since a non-dependent match might be either checking or synthesizing, the motive can be obtained in two ways, either supplied by the caller directly, or deduced from a branch whose body synthesizes.  We abstract away from this variation by having the caller of this subroutine supply a callback (of type match_motive) that computes a motive from the list of merged branches (see merge_branches).  Since in the process it might also try synthesizing one or more of the branches, it has to also return a list of errors, a list of already-typechecked branches, and the list of branches remaining to check.  Moreover, in the case of a dependent match when the *user* has specified a dependent motive, that motive has to be specialized differently in each branch; we abstract away from that by having the callback return an abstract type which another callback can specialize in each branch. *)
+(* Synthesize the discriminee of a match, returning also the occurrences in it, to be the dirt of the pattern variables (see Recursion). *)
+and synth_discriminee : type mode a b.
+    (mode, a, b) Ctx.t ->
+    a synth located ->
+    ((mode, b, kinetic) term * (mode, kinetic) value) * Recursion.dirt =
+ fun ctx tm ->
+  let res, dirt = Recursion.scope @@ fun () -> synth Kinetic ctx tm in
+  Recursion.record dirt;
+  (res, dirt)
+
 and check_match_branches : type dom window mode a b bm.
+    dirt:Recursion.dirt ->
     (mode, b, potential) status ->
     (mode, a, b) Ctx.t ->
     (dom, bm, kinetic) term ->
@@ -2566,7 +2583,7 @@ and check_match_branches : type dom window mode a b bm.
     Asai.Range.t option ->
     (dom, window, mode, a, b) match_motive ->
     (mode, b, potential) term * (mode, kinetic) value option =
- fun status ctx tm varty window plus_lock brs i highers loc (Motive callbacks) ->
+ fun ~dirt status ctx tm varty window plus_lock brs i highers loc (Motive callbacks) ->
   (* We look up the type of the discriminee, which must be a datatype, without any degeneracy applied outside, and at the same dimension as its instantiation. *)
   match view_type varty "check_match_branches" with
   | Canonical
@@ -2615,7 +2632,7 @@ and check_match_branches : type dom window mode a b bm.
               (* Create new De-Bruijn-level variables for the pattern variables to which the constructor is applied, and add corresponding De-Bruijn-index variables to the context.  The types of those variables are the domains of the constructor's function-type, evaluated at the closure environment 'env' and the previous new variables (this is what ext_pi does, walking that pi-type).  For a higher-dimensional match, the new variables come with their boundaries in n-dimensional cubes.  We also read this branch's type indices off the residual output type. *)
               let (Ext_pi { ctx = newctx; values = newvars; normals = newnfs; annotate; comp; out })
                   =
-                ext_pi ctx window env xs (eval_term env ty) in
+                ext_pi ~dirt ctx window env xs (eval_term env ty) in
               let index_vals = indices_of_out "match branch" out dim (Vec.length indices) in
               let perm = id_perm in
               let status =
@@ -2659,6 +2676,7 @@ and check_match_branches : type dom window mode a b bm.
 
 (* Check a non-dependent match against a specified type. *)
 and check_nondep_match : type dom window mode a b bm.
+    dirt:Recursion.dirt ->
     (mode, b, potential) status ->
     (mode, a, b) Ctx.t ->
     (dom, bm, kinetic) term ->
@@ -2671,9 +2689,9 @@ and check_nondep_match : type dom window mode a b bm.
     (mode, kinetic) value ->
     Asai.Range.t option ->
     (mode, b, potential) term =
- fun status ctx tm varty window plus_lock brs i highers motive loc ->
+ fun ~dirt status ctx tm varty window plus_lock brs i highers motive loc ->
   let result, _ =
-    check_match_branches status ctx tm varty window plus_lock brs i highers loc
+    check_match_branches ~dirt status ctx tm varty window plus_lock brs i highers loc
       (* Since the motive is already given, the callback can just return it. *)
       (Motive
          {
@@ -2700,7 +2718,7 @@ and synth_nondep_match : type mode a b.
   match get_window (Ctx.mode ctx) window_name with
   | Wrap (type dom window) (window : (dom, window, mode) Modality.t) -> (
       let (Locked (plus_lock, lctx)) = Ctx.lock ctx window in
-      let (tm, varty), loc = (synth Kinetic lctx tm, tm.loc) in
+      let ((tm, varty), dirt), loc = (synth_discriminee lctx tm, tm.loc) in
       (* Now we define the callback that will try to synthesize a motive from one of the branches. *)
       let get : type m.
           m D.t ->
@@ -2732,7 +2750,7 @@ and synth_nondep_match : type mode a b.
             ->
               (* This is the same preprocessing that's done for checking branches in check_match_branches. *)
               let (Ext_pi { ctx = newctx; annotate; comp; _ }) =
-                ext_pi ctx window env xs (eval_term env ty) in
+                ext_pi ~dirt ctx window env xs (eval_term env ty) in
               let perm = id_perm in
               let status =
                 make_match_status status window plus_lock tm dim `Nondep Constr.Map.empty annotate
@@ -2780,7 +2798,7 @@ and synth_nondep_match : type mode a b.
         (motive, branches, check_branches) in
       (* Now using that callback, we pass off to the subroutine.  Since this match is non-dependent, the "use" and "return" callbacks can just return the type we have computed by synthesizing a branch. *)
       let result, motive =
-        check_match_branches status ctx tm varty window plus_lock brs i highers loc
+        check_match_branches ~dirt status ctx tm varty window plus_lock brs i highers loc
           (Motive
              {
                get;
@@ -2810,9 +2828,9 @@ and synth_dep_match : type mode a b.
   match get_window (Ctx.mode ctx) window_name with
   | Wrap window -> (
       let (Locked (plus_lock, lctx)) = Ctx.lock ctx window in
-      let (tm, varty), loc = (synth Kinetic lctx tm, tm.loc) in
+      let ((tm, varty), dirt), loc = (synth_discriminee lctx tm, tm.loc) in
       let result, result_ty =
-        check_match_branches status ctx tm varty window plus_lock brs None highers loc
+        check_match_branches ~dirt status ctx tm varty window plus_lock brs None highers loc
           (* In this case when the motive is dependent, the definition of the motive callbacks is more involved. *)
           (Motive
              {
@@ -2866,6 +2884,7 @@ and synth_dep_match : type mode a b.
 
 (* Check a match against a well-behaved variable, which can only appear in a case tree and refines not only the goal but the context (possibly with permutation).  This duplicates some of the code from check_match_branches, but it is doing so many other things as well that I haven't tried to unify them. *)
 and check_var_match : type dom modality mode a b bm.
+    dirt:Recursion.dirt ->
     (mode, b, potential) status ->
     (mode, a, b) Ctx.t ->
     level ->
@@ -2879,7 +2898,7 @@ and check_var_match : type dom modality mode a b bm.
     (mode, kinetic) value ->
     Asai.Range.t option ->
     (mode, b, potential) term =
- fun status ctx level index varty window plus brs refutables highers motive loc ->
+ fun ~dirt status ctx level index varty window plus brs refutables highers motive loc ->
   (* We look up the type of the discriminee, which must be a datatype, without any degeneracy applied outside, and at the same dimension as its instantiation. *)
   match view_type varty "check_var_match" with
   | Canonical
@@ -2942,8 +2961,8 @@ and check_var_match : type dom modality mode a b bm.
       | Error (msg, x) ->
           (* If we failed the index check, we emit a hint and proceed to check the match non-dependently. *)
           emit (Code.Matching_wont_refine (msg, x));
-          check_nondep_match status ctx (Term.Var index) varty window plus brs None highers motive
-            loc
+          check_nondep_match ~dirt status ctx (Term.Var index) varty window plus brs None highers
+            motive loc
       | Ok (index_vars, inst_vars) ->
           (* If all of those checks succeed, we continue on the path of a variable match. *)
           let constr_vars = TubeOf.plus_cube inst_vars (CubeOf.singleton level) in
@@ -2962,7 +2981,7 @@ and check_var_match : type dom modality mode a b bm.
                   let (Ext_pi
                          { ctx = newctx; values = newvars; normals = newnfs; annotate; comp; out })
                       =
-                    ext_pi ctx window env xs (eval_term env ty) in
+                    ext_pi ~dirt ctx window env xs (eval_term env ty) in
                   (* Read the indices of the new term that replaces the match variable in the match body off the residual output type, as the values of the type indices at the new pattern variables. *)
                   let index_vals =
                     Vec.map
@@ -3209,6 +3228,7 @@ and check_split_var : type mode dom window a c ac b.
            env;
            sfields;
            motive_dom = _;
+           dirt;
            xs;
            perm;
            field_names;
@@ -3221,7 +3241,7 @@ and check_split_var : type mode dom window a c ac b.
     split_boundary_ctx ctx window plus_lock level faces new_vals in
   (* We bind the new variables, and rebind the discriminee to their tuple. *)
   let (Ext_field_vars { ctx = newctx; values; annotate; comp }) =
-    ext_field_vars bctx window env m mn faces Emp xs sfields field_names field_labels in
+    ext_field_vars ~dirt bctx window env m mn faces Emp xs sfields field_names field_labels in
   let newctx = Ctx.permute_raw newctx perm in
   Hashtbl.add new_vals level { tm = field_tuple m values; ty = (CubeOf.find_top faces).ty };
   match Bindsome.bind_some (Modality.src window, new_vals) newctx with
@@ -3261,9 +3281,10 @@ and check_or_synth_split_unrefined : type mode a ac b p.
           field_names;
           field_labels;
           motive_dom = _;
+          dirt;
         }) ty ->
   let (Ext_field_vars { ctx = newctx; values = _; annotate; comp }) =
-    ext_field_vars ctx window env m mn faces Emp xs sfields field_names field_labels in
+    ext_field_vars ~dirt ctx window env m mn faces Emp xs sfields field_names field_labels in
   let newctx = Ctx.permute_raw newctx perm in
   let status, split =
     split_status_and_term window plus_lock tm m No_boundary annotate comp id_perm None status None
@@ -3339,6 +3360,7 @@ and synth_dep_split : type mode a c ac b.
            env;
            sfields;
            motive_dom;
+           dirt;
            xs;
            perm;
            field_names;
@@ -3361,7 +3383,7 @@ and synth_dep_split : type mode a c ac b.
   let result_ty = apply_term emotive filter (CubeOf.singleton disc.tm) in
   Option.iter (fun f -> f result_ty) synthed;
   let (Ext_field_vars { ctx = newctx; values; annotate; comp }) =
-    ext_field_vars ctx window env m mn faces Emp xs sfields field_names field_labels in
+    ext_field_vars ~dirt ctx window env m mn faces Emp xs sfields field_names field_labels in
   let newctx = Ctx.permute_raw newctx perm in
   let body_ty = apply_term emotive filter (CubeOf.singleton (field_tuple m values)) in
   let status, split =
@@ -3384,7 +3406,7 @@ and prepare_split : type mode dom window a b c ac.
     (mode, a, ac, b) prepared_split =
  fun ctx window tm labels xs ->
   let (Locked (plus_lock, lctx)) = Ctx.lock ctx window in
-  let stm, varty = synth Kinetic lctx tm in
+  let (stm, varty), dirt = synth_discriminee lctx tm in
   let nonrecord () = fatal ?loc:tm.loc (Tuple_pattern_at_nonrecord (PVal (lctx, varty))) in
   match view_type varty "prepare_split" with
   | Canonical (_, Codata { eta = Eta; fields; env; _ }, ins, tyargs) -> (
@@ -3511,6 +3533,7 @@ and prepare_split : type mode dom window a b c ac.
               env;
               sfields;
               motive_dom = lazy (readback_val lctx varty);
+              dirt;
               xs = xs.value;
               perm = reorder_perm N.Id (Ctx.raw_length ctx) xs.value positions [];
               field_names = in_field_order (patternvar_names xs.value);
@@ -3520,6 +3543,7 @@ and prepare_split : type mode dom window a b c ac.
 
 (* Extend a context by a new variable for each field of a record type, in order, with the given names, in a split.  As for a component of a tuple, the type of each variable is the type of the field with the tuple of the previous variables as the self, instantiated at the projections of the boundary of the discriminee, which also serves as the boundary of the self.  The variables for a modal field live behind a lock by the right adjoint of the field's adjunction, so they are annotated by the window modality composed with that right adjoint; and the self, which is annotated by the left adjoint there, is transported along the unit of the adjunction (see Norm.self_values). *)
 and ext_field_vars : type mode dom window a c ac e m n mn ca.
+    dirt:Recursion.dirt ->
     (mode, a, e) Ctx.t ->
     (dom, window, mode) Modality.t ->
     (dom, m, ca) env ->
@@ -3532,7 +3556,7 @@ and ext_field_vars : type mode dom window a c ac e m n mn ca.
     string option list ->
     string option located list ->
     (mode, dom, ac, e) ext_field_vars =
- fun ctx window env m mn faces prev xs sfields names labels ->
+ fun ~dirt ctx window env m mn faces prev xs sfields names labels ->
   match (xs, sfields, names, labels) with
   | [], [], [], [] ->
       Ext_field_vars
@@ -3552,9 +3576,10 @@ and ext_field_vars : type mode dom window a c ac e m n mn ca.
       let lvl = (Ctx.level ctx, 0) in
       let v = { tm = var modality lvl ty; ty = Lazy.from_val ty } in
       let newctx =
-        Ctx.cube_vis ctx modality (Some x) (CubeOf.singleton (Ctx.Binding.make (Some lvl) v)) in
+        Ctx.cube_vis ctx modality (Some x) (CubeOf.singleton (Ctx.Binding.make ~dirt (Some lvl) v))
+      in
       let (Ext_field_vars { ctx; values; annotate; comp }) =
-        ext_field_vars newctx window env m mn faces
+        ext_field_vars ~dirt newctx window env m mn faces
           (Snoc (prev, Field_var (fld, adj, lbl.value, v.tm)))
           xs sfields names labels in
       Ext_field_vars
@@ -5006,7 +5031,7 @@ and synth : type mode a b s.
                 fatal (Missing_key (modality, lock))))
     | Const name, _ -> (
         (* If this is one of the constants currently being defined, record the occurrence in any active occurrence-analysis scope (e.g. an argument type of a datatype constructor, or the value of a let binding). *)
-        Recursion.record_const name (node_resolver (Ctx.env ctx) (Const name));
+        Recursion.record_const name (node_resolver (Const name) (Ctx.env ctx) (Const name));
         let (Definition { mode; ty; _ }) = Global.find_const name in
         match Modal.Mode.compare mode (Ctx.mode ctx) with
         | Eq -> (realize status (Const name), eval_term (Emp (mode, D.zero)) ty)
@@ -6104,7 +6129,7 @@ and synth_or_check_apps : type mode a b.
   | Some e ->
       (* If the head is an occurrence of an entity, the occurrence can be resolved by evaluating the whole application (see Recursion). *)
       let (stm, sty), dirt = Recursion.scope @@ fun () -> synth_or_check_apps_of ctx fn args ty in
-      Recursion.record (Recursion.resolve_head e (node_resolver (Ctx.env ctx) stm) dirt);
+      Recursion.record (Recursion.resolve_head e (node_resolver e (Ctx.env ctx) stm) dirt);
       (stm, sty)
 
 and synth_or_check_apps_of : type mode a b.

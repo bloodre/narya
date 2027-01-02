@@ -66,7 +66,7 @@ module rec Value : sig
     val value_opt : 'mode t -> 'mode Value.normal option
     val dirt : 'mode t -> Recursion.dirt
     val set_dirt : 'mode t -> Recursion.dirt -> unit
-    val unknown : unit -> 'mode t
+    val unknown : ?dirt:Recursion.dirt -> unit -> 'mode t
     val specify : 'mode t -> level option -> 'mode Value.normal -> unit
     val delay : 'mode t -> 'mode t
     val force : 'mode t -> unit
@@ -339,7 +339,7 @@ end = struct
 
   (* The binding of each variable in a context is a "level option * normal".  But instead of exposing this literally as a product type, we use an abstract type with a constructor "Binding.make" and accessors "Binding.level" and "Binding.value".  The reason is that in the "bind_some" machinery, we work with contexts where the binding of a variable is "known but not yet available" or "not yet computed".  So the internal implementation of Binding is actually a reference cell that usually stores a "Known" "level option * normal", but sometimes is Unknown or other times a Delayed "level option * normal".
 
-     A binding also carries a mutable "dirt" recording the occurrences in its value of entities being defined (see Recursion).  This applies only to let-bound variables, whose values were typechecked, and to the free variables in the body of a let-only, which inherit the dirt of their bound terms; other free variables are always clean.  It is mutable, separately from the state reference, so that a let-only can set it after creating the bindings.  (Note that bind_some's "specify" installs computed values without computing their dirt; free pattern variables are clean in practice, but this could be revisited along with strict positivity.) *)
+     A binding also carries a mutable "dirt" recording the occurrences in its value of entities being defined (see Recursion).  This applies to let-bound variables, whose values were typechecked, to the free variables in the body of a let-only, which inherit the dirt of their bound terms, and to the pattern variables of a match, which inherit the dirt of the discriminee; other free variables are clean.  It is mutable, separately from the state reference, so that a let-only can set it after creating the bindings.  Any operation that rebuilds a context must keep the dirt of its variables, since a variable whose dirt is lost silently counts as clean; in particular bind_some does so, and so does solving a hole, whose context is stored without its dirt (see Ctx.set_dirts). *)
   module Binding = struct
     (* A binding is usually known, either free (with a level) or let-bound (without one).  It can also be temporarily unknown or delayed (see Bindsome and Readback.readback_entry).  Finally, it can be missing: a face of a cube of variables that doesn't exist, such as a face of the invisible cube of new variables that a split binds for the boundary of its discriminee (see Check.split_boundary_ctx) that has nothing to rebind.  A missing binding is neither free nor let-bound: it has no level, value, or dependencies, and accessing its value reports the given error. *)
     type 'mode state =
@@ -370,7 +370,7 @@ end = struct
 
     let dirt b = b.dirt
     let set_dirt b d = b.dirt <- d
-    let unknown () = { state = ref Unknown; dirt = Recursion.clean }
+    let unknown ?(dirt = Recursion.clean) () = { state = ref Unknown; dirt }
     let specify b i x = b.state := Known (i, x)
     let missing e = { state = ref (Missing e); dirt = Recursion.clean }
 

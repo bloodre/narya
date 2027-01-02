@@ -272,7 +272,7 @@ module Ordered = struct
     | Lookup : {
         result : [ `Var of level option * ('k, 'n) sface | `Field of 'field ];
         value : 'dom normal;
-        (* The occurrences in the value of this (let-bound) variable of entities being defined (see Recursion); free variables are always clean. *)
+        (* The occurrences of entities being defined that may hide in this variable (see Recursion and Value.Binding). *)
         dirt : Recursion.dirt;
         insert : ('a, 'modality, 'n, 'an) insert;
         modality : ('dom, 'modality, 'cod) Modality.t;
@@ -712,6 +712,18 @@ module Ordered = struct
     | Snoc (ctx, e, af) ->
         Snoc (forget_levels ctx forget, { e with bindings = forget_bindings e.bindings }, af)
 
+  (* Act on all the bindings in a context, in some fixed order. *)
+  type binding_iterator = { it : 'mode. 'mode Binding.t -> unit }
+
+  let rec iter_bindings : type mode a b. binding_iterator -> (mode, a, b) t -> unit =
+   fun f -> function
+    | Emp _ -> ()
+    | Lock (ctx, _) -> iter_bindings f ctx
+    | Weaken (ctx, _) -> iter_bindings f ctx
+    | Snoc (ctx, e, _) ->
+        CubeOf.miter { it = (fun _ [ b ] -> f.it b) } [ e.bindings ];
+        iter_bindings f ctx
+
   (* Weaken the raw length by any specified amount. *)
   let rec weaken : type mode a x ax b.
       (mode, a, b) t -> Code.t -> (a, x, ax) N.plus -> (mode, ax, b) t =
@@ -980,6 +992,18 @@ let lam (Permute { ctx; _ }) tm = Ordered.lam ctx tm
 let forget_levels (Permute { perm; ctx; level; _ }) forget =
   let ctx = Ordered.forget_levels ctx forget in
   Permute { perm; level; ctx }
+
+(* The dirt of all the variables in a context, and a way to put it back on another copy of the same context.  This is needed for the context of a hole, which is stored as a term, without the dirt. *)
+let dirts : type mode a b. (mode, a, b) t -> Recursion.dirt Queue.t =
+ fun (Permute { ctx; _ }) ->
+  let ds = Queue.create () in
+  Ordered.iter_bindings { it = (fun b -> Queue.add (Binding.dirt b) ds) } ctx;
+  ds
+
+let set_dirts : type mode a b. (mode, a, b) t -> Recursion.dirt Queue.t -> unit =
+ fun (Permute { ctx; _ }) ds ->
+  let ds = Queue.copy ds in
+  Ordered.iter_bindings { it = (fun b -> Binding.set_dirt b (Queue.pop ds)) } ctx
 
 (* Augment an ordered context by the identity permutation *)
 let of_ordered ?level ctx =

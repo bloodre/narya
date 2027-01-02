@@ -104,6 +104,7 @@ type find_hole =
       ri : No.interval;
       stops : Raw.hole_stops;
       beingdefined : unit Constant.Map.t;
+      dirts : Recursion.dirt Queue.t;
     }
       -> find_hole
 
@@ -115,11 +116,13 @@ let return_hole : type mode a b s.
     find_hole option =
  fun meta def hole ->
   match (def, hole) with
-  | Ok { tm = `Undefined; termctx; ty; _ }, Some { status; vars; li; ri; stops; beingdefined } -> (
+  | ( Ok { tm = `Undefined; termctx; ty; _ },
+      Some { status; vars; li; ri; stops; beingdefined; dirts } ) -> (
       match Meta.origin meta with
       | Instant instant ->
           Some
-            (Found_hole { meta; instant; termctx; ty; status; vars; li; ri; stops; beingdefined })
+            (Found_hole
+               { meta; instant; termctx; ty; status; vars; li; ri; stops; beingdefined; dirts })
       | _ -> fatal (Anomaly "timeless hole"))
   | Error e, _ -> fatal e
   | _ -> None
@@ -329,7 +332,7 @@ let run f =
   f ()
 
 (* Add a new hole. *)
-let add_hole m loc ~vars ~termctx ~ty ~status ~li ~ri ~stops =
+let add_hole m loc ~vars ~termctx ~dirts ~ty ~status ~li ~ri ~stops =
   match (Origin.holes_allowed (), (Speculable.get current_command).holes_allowed) with
   | Error where, _ ->
       fatal
@@ -348,7 +351,7 @@ let add_hole m loc ~vars ~termctx ~ty ~status ~li ~ri ~stops =
              local = None;
            });
       Holetable.add m
-        { status; vars; li; ri; stops; beingdefined = Recursion.beingdefined () }
+        { status; vars; li; ri; stops; beingdefined = Recursion.beingdefined (); dirts }
         holes;
       let s, e = Asai.Range.split loc in
       Speculable.set current_command
